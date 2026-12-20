@@ -2,7 +2,7 @@ import Foundation
 
 /// Constants shared by the Helm host and client.
 public enum HelmProtocol {
-    public static let version = 1
+    public static let version = 2
     /// HELM on a phone keypad is 4356.
     public static let defaultPort: UInt16 = 4356
     public static let maxFrameSize = 24 * 1024 * 1024
@@ -353,14 +353,18 @@ public enum PointerButton: String, Codable, Sendable {
 }
 
 public enum InputEvent: Codable, Equatable, Sendable {
-    case mouseMove(x: Double, y: Double, modifiers: KeyModifiers)
-    case mouseDown(x: Double, y: Double, button: PointerButton, modifiers: KeyModifiers)
-    case mouseDrag(x: Double, y: Double, button: PointerButton, modifiers: KeyModifiers)
-    case mouseUp(x: Double, y: Double, button: PointerButton, modifiers: KeyModifiers)
-    /// A complete press + release at one location, with click count for double/triple clicks.
-    case click(x: Double, y: Double, button: PointerButton, count: Int, modifiers: KeyModifiers)
-    /// `x`/`y` are normalized pointer coordinates (0...1). `dx`/`dy` are scroll deltas in points.
-    case scroll(x: Double, y: Double, dx: Double, dy: Double, modifiers: KeyModifiers)
+    /// Moves the pointer relative to its current position. `dx`/`dy` are touch
+    /// deltas in points — never absolute coordinates. The host scales them and
+    /// turns them into a drag while a mouse button is held.
+    case pointerMove(dx: Double, dy: Double, modifiers: KeyModifiers)
+    /// Presses a button at the pointer's current location.
+    case mouseDown(button: PointerButton, modifiers: KeyModifiers)
+    /// Releases a button at the pointer's current location.
+    case mouseUp(button: PointerButton, modifiers: KeyModifiers)
+    /// A complete click at the pointer's current location, with count for double/triple clicks.
+    case click(button: PointerButton, count: Int, modifiers: KeyModifiers)
+    /// Scrolls at the pointer's current location. `dx`/`dy` are touch deltas in points.
+    case scroll(dx: Double, dy: Double, modifiers: KeyModifiers)
     /// macOS virtual key code (for example 36 = Return, 53 = Escape).
     case key(code: UInt16, modifiers: KeyModifiers)
     /// Literal text to type on the host, inserted as Unicode.

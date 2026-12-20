@@ -2,19 +2,19 @@ import HelmKit
 import SwiftUI
 import UIKit
 
-/// Touch layer that turns finger gestures into remote pointer events:
+/// Trackpad-style touch surface. It never teleports the pointer to the finger:
 ///
-/// * tap — left click (double/triple tap keeps click count)
-/// * long press — right click
-/// * one-finger drag — left-button drag
+/// * one-finger drag — moves the pointer relative to its current position
+/// * tap — left click at the pointer (double/triple tap keeps click count)
+/// * hold, then drag — holds the left button and drags (select / move windows)
+/// * two-finger tap — right click at the pointer
 /// * two-finger drag — scroll
 struct RemoteCanvasView: UIViewRepresentable {
-    let aspectRatio: CGFloat
-    let onClick: (CGPoint, PointerButton, Int) -> Void
-    let onMouseDown: (CGPoint) -> Void
-    let onMouseDrag: (CGPoint) -> Void
-    let onMouseUp: (CGPoint) -> Void
-    let onScroll: (CGPoint, CGFloat, CGFloat) -> Void
+    let onClick: (PointerButton, Int) -> Void
+    let onPointerMove: (CGFloat, CGFloat) -> Void
+    let onMouseDown: (PointerButton) -> Void
+    let onMouseUp: (PointerButton) -> Void
+    let onScroll: (CGFloat, CGFloat) -> Void
 
     func makeUIView(context: Context) -> TouchCanvasView {
         let view = TouchCanvasView()
@@ -25,39 +25,52 @@ struct RemoteCanvasView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: TouchCanvasView, context: Context) {
-        uiView.aspectRatio = aspectRatio
         uiView.onClick = onClick
+        uiView.onPointerMove = onPointerMove
         uiView.onMouseDown = onMouseDown
-        uiView.onMouseDrag = onMouseDrag
         uiView.onMouseUp = onMouseUp
         uiView.onScroll = onScroll
     }
 }
 
 final class TouchCanvasView: UIView {
-    var aspectRatio: CGFloat = 1.6
-    var onClick: ((CGPoint, PointerButton, Int) -> Void)?
-    var onMouseDown: ((CGPoint) -> Void)?
-    var onMouseDrag: ((CGPoint) -> Void)?
-    var onMouseUp: ((CGPoint) -> Void)?
-    var onScroll: ((CGPoint, CGFloat, CGFloat) -> Void)?
+    var onClick: ((PointerButton, Int) -> Void)?
+    var onPointerMove: ((CGFloat, CGFloat) -> Void)?
+    var onMouseDown: ((PointerButton) -> Void)?
+    var onMouseUp: ((PointerButton) -> Void)?
+    var onScroll: ((CGFloat, CGFloat) -> Void)?
 
     private enum Mode {
         case idle
-        case pressing
-        case dragging
-        case scrolling
-        case consumed
+        case pressing      // finger is down, pointer has not moved yet: tap or grab candidate
+        case moving        // pointer is moving, no button held
+        case grabbing      // left button is held; pointer movement becomes a drag
+        case scrolling     // two fingers: scroll or right-click candidate
+        case consumed      // gesture is over; ignore remaining fingers until all lift
     }
+
+    private let tapSlop: CGFloat = 6
+    private let scrollSlop: CGFloat = 8
+    private let longPressDelay: TimeInterval = 0.40
+    private let twoFingerTapMaxDuration: TimeInterval = 0.45
+    private let multiTapWindow: CFTimeInterval = 0.34
+    private let multiTapDistance: CGFloat = 28
 
     private var mode: Mode = .idle
     private var activeTouches: Set<UITouch> = []
+    private var scrollTouches: [UITouch] = []
     private var primaryTouch: UITouch?
     private var startPoint: CGPoint = .zero
-    private var lastDragPoint: CGPoint = .zero
+    private var lastPoint: CGPoint = .zero
     private var lastCentroid: CGPoint = .zero
     private var longPressTimer: Timer?
     private var lastScrollTime: CFTimeInterval = 0
+    private var twoFingerStartTime: CFTimeInterval = 0
+    private var twoFingerMoved = false
+    private var twoFingerTapPending = false
+    private var twoFingerTravel: CGFloat = 0
+    private var pendingScrollDX: CGFloat = 0
+    private var pendingScrollDY: CGFloat = 0
     private var lastTapTime: CFTimeInterval = 0
     private var lastTapPoint: CGPoint = .zero
     private var tapCount = 1
@@ -71,57 +84,92 @@ final class TouchCanvasView: UIView {
         for touch in touches {
             activeTouches.insert(touch)
             let location = touch.location(in: self)
+
             if primaryTouch == nil {
                 primaryTouch = touch
                 startPoint = location
-                lastDragPoint = location
+                lastPoint = location
                 mode = .pressing
                 scheduleLongPress()
-            } else if mode == .pressing, activeTouches.count == 2 {
+            } else if mode == .pressing, scrollTouches.isEmpty, activeTouches.count == 2 {
+                // A second finger joined before the pointer moved: scroll / right-click.
                 cancelLongPress()
-                beginScroll()
+                mode = .scrolling
+                scrollTouches = activeTouches.filter { $0 === primaryTouch || $0 === touch }
+                twoFingerMoved = false
+                twoFingerTapPending = false
+                twoFingerTravel = 0
+                pendingScrollDX = 0
+                pendingScrollDY = 0
+                lastScrollTime = 0
+                twoFingerStartTime = CACurrentMediaTime()
+                lastCentroid = centroid(of: scrollTouches)
             }
+            // Extra fingers during moving/grabbing/scrolling are tracked so the
+            // gesture only resets once every finger has lifted, but are ignored.
         }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if mode == .scrolling {
-            let points = activeTouches.map { $0.location(in: self) }
-            guard points.count >= 2 else { return }
-            let centroid = CGPoint(
-                x: points.map(\.x).reduce(0, +) / CGFloat(points.count),
-                y: points.map(\.y).reduce(0, +) / CGFloat(points.count)
-            )
+        switch mode {
+        case .scrolling:
+            let live = scrollTouches.filter { activeTouches.contains($0) }
+            guard live.count >= 2 else { return }
+            let centroid = centroid(of: live)
             let dx = centroid.x - lastCentroid.x
             let dy = centroid.y - lastCentroid.y
             lastCentroid = centroid
-            let now = CACurrentMediaTime()
-            if now - lastScrollTime >= 1.0 / 90.0, dx != 0 || dy != 0 {
-                lastScrollTime = now
-                onScroll?(normalize(centroid), dx, dy)
-            }
-            return
-        }
+            guard dx != 0 || dy != 0 else { return }
 
-        guard mode == .pressing || mode == .dragging,
-              let primary = primaryTouch,
-              touches.contains(where: { $0 === primary }) else {
-            return
-        }
-        let location = primary.location(in: self)
-        switch mode {
-        case .pressing:
-            if hypot(location.x - startPoint.x, location.y - startPoint.y) > 8 {
-                cancelLongPress()
-                mode = .dragging
-                lastDragPoint = location
-                onMouseDown?(normalize(startPoint))
-                onMouseDrag?(normalize(location))
+            if !twoFingerMoved {
+                twoFingerTravel += hypot(dx, dy)
+                pendingScrollDX += dx
+                pendingScrollDY += dy
+                guard twoFingerTravel > scrollSlop else { return }
+                twoFingerMoved = true
+                twoFingerTapPending = false
+                let initialX = pendingScrollDX
+                let initialY = pendingScrollDY
+                pendingScrollDX = 0
+                pendingScrollDY = 0
+                lastScrollTime = CACurrentMediaTime()
+                onScroll?(initialX, initialY)
+                return
             }
-        case .dragging:
-            guard location != lastDragPoint else { return }
-            lastDragPoint = location
-            onMouseDrag?(normalize(location))
+
+            let now = CACurrentMediaTime()
+            if now - lastScrollTime >= 1.0 / 120.0 {
+                lastScrollTime = now
+                onScroll?(dx, dy)
+            }
+
+        case .pressing, .moving, .grabbing:
+            guard let primary = primaryTouch,
+                  touches.contains(where: { $0 === primary }) else {
+                return
+            }
+            let location = primary.location(in: self)
+            switch mode {
+            case .pressing:
+                let travel = hypot(location.x - startPoint.x, location.y - startPoint.y)
+                guard travel > tapSlop else { return }
+                cancelLongPress()
+                mode = .moving
+                lastTapTime = 0
+                let dx = location.x - startPoint.x
+                let dy = location.y - startPoint.y
+                lastPoint = location
+                onPointerMove?(dx, dy)
+            case .moving, .grabbing:
+                let dx = location.x - lastPoint.x
+                let dy = location.y - lastPoint.y
+                guard dx != 0 || dy != 0 else { return }
+                lastPoint = location
+                onPointerMove?(dx, dy)
+            default:
+                break
+            }
+
         default:
             break
         }
@@ -129,62 +177,67 @@ final class TouchCanvasView: UIView {
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
-            let location = touch.location(in: self)
-            if mode == .scrolling {
-                activeTouches.remove(touch)
-                if touch === primaryTouch { primaryTouch = nil }
-                if activeTouches.isEmpty {
-                    resetInteraction()
-                } else {
-                    mode = .consumed
-                }
-                continue
-            }
-
             activeTouches.remove(touch)
-            if touch === primaryTouch {
-                switch mode {
-                case .pressing:
-                    cancelLongPress()
-                    registerTap(at: location)
-                    lightHaptic.impactOccurred(intensity: 0.55)
-                    onClick?(normalize(location), .left, tapCount)
-                case .dragging:
-                    onMouseUp?(normalize(location))
-                default:
-                    break
+
+            switch mode {
+            case .scrolling:
+                scrollTouches.removeAll { $0 === touch }
+                if scrollTouches.count < 2 {
+                    twoFingerTapPending = !twoFingerMoved
+                    scrollTouches.removeAll()
+                    if activeTouches.isEmpty {
+                        finishTwoFingerTapIfNeeded()
+                        resetInteraction()
+                    } else {
+                        mode = .consumed
+                    }
                 }
-                primaryTouch = nil
-            }
-            if activeTouches.isEmpty {
-                resetInteraction()
+
+            case .consumed:
+                if activeTouches.isEmpty {
+                    finishTwoFingerTapIfNeeded()
+                    resetInteraction()
+                }
+
+            case .pressing:
+                if touch === primaryTouch {
+                    cancelLongPress()
+                    registerTap(at: touch.location(in: self))
+                    lightHaptic.impactOccurred(intensity: 0.55)
+                    onClick?(.left, tapCount)
+                    primaryTouch = nil
+                }
+                if activeTouches.isEmpty { resetInteraction() }
+
+            case .moving:
+                if touch === primaryTouch { primaryTouch = nil }
+                if activeTouches.isEmpty { resetInteraction() }
+
+            case .grabbing:
+                if touch === primaryTouch {
+                    primaryTouch = nil
+                    onMouseUp?(.left)
+                }
+                if activeTouches.isEmpty { resetInteraction() }
+
+            case .idle:
+                break
             }
         }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if mode == .dragging {
-            onMouseUp?(normalize(lastDragPoint))
+        if mode == .grabbing {
+            onMouseUp?(.left)
         }
         resetInteraction()
     }
 
     // MARK: - Gesture helpers
 
-    private func beginScroll() {
-        let points = activeTouches.map { $0.location(in: self) }
-        guard points.count >= 2 else { return }
-        mode = .scrolling
-        lastCentroid = CGPoint(
-            x: points.map(\.x).reduce(0, +) / CGFloat(points.count),
-            y: points.map(\.y).reduce(0, +) / CGFloat(points.count)
-        )
-        lastScrollTime = 0
-    }
-
     private func scheduleLongPress() {
         cancelLongPress()
-        let timer = Timer(timeInterval: 0.42, repeats: false) { [weak self] _ in
+        let timer = Timer(timeInterval: longPressDelay, repeats: false) { [weak self] _ in
             self?.longPressFired()
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -196,19 +249,31 @@ final class TouchCanvasView: UIView {
         longPressTimer = nil
     }
 
+    /// Holding still without moving presses the left button at the pointer's
+    /// current location. Dragging from here sends drag events; lifting releases.
     private func longPressFired() {
         guard mode == .pressing, let primary = primaryTouch else { return }
         let location = primary.location(in: self)
-        guard hypot(location.x - startPoint.x, location.y - startPoint.y) <= 12 else { return }
-        mode = .consumed
+        guard hypot(location.x - startPoint.x, location.y - startPoint.y) <= tapSlop + 2 else { return }
+        mode = .grabbing
         lastTapTime = 0
-        mediumHaptic.impactOccurred()
-        onClick?(normalize(startPoint), .right, 1)
+        mediumHaptic.impactOccurred(intensity: 0.8)
+        onMouseDown?(.left)
+    }
+
+    private func finishTwoFingerTapIfNeeded() {
+        guard twoFingerTapPending else { return }
+        twoFingerTapPending = false
+        guard CACurrentMediaTime() - twoFingerStartTime <= twoFingerTapMaxDuration else { return }
+        lastTapTime = 0
+        mediumHaptic.impactOccurred(intensity: 0.7)
+        onClick?(.right, 1)
     }
 
     private func registerTap(at location: CGPoint) {
         let now = CACurrentMediaTime()
-        if now - lastTapTime <= 0.34, hypot(location.x - lastTapPoint.x, location.y - lastTapPoint.y) <= 28 {
+        if now - lastTapTime <= multiTapWindow,
+           hypot(location.x - lastTapPoint.x, location.y - lastTapPoint.y) <= multiTapDistance {
             tapCount = min(tapCount + 1, 3)
         } else {
             tapCount = 1
@@ -217,29 +282,26 @@ final class TouchCanvasView: UIView {
         lastTapPoint = location
     }
 
+    private func centroid(of touches: [UITouch]) -> CGPoint {
+        let points = touches.map { $0.location(in: self) }
+        guard !points.isEmpty else { return .zero }
+        let count = CGFloat(points.count)
+        return CGPoint(
+            x: points.map(\.x).reduce(0, +) / count,
+            y: points.map(\.y).reduce(0, +) / count
+        )
+    }
+
     private func resetInteraction() {
         cancelLongPress()
         mode = .idle
         activeTouches.removeAll()
+        scrollTouches.removeAll()
         primaryTouch = nil
-    }
-
-    /// Maps a point in view space into the aspect-fit video rect and clamps to 0...1.
-    private func normalize(_ point: CGPoint) -> CGPoint {
-        let size = bounds.size
-        guard size.width > 0, size.height > 0, aspectRatio > 0 else { return .zero }
-        let viewAspect = size.width / size.height
-        var videoWidth = size.width
-        var videoHeight = size.height
-        if viewAspect > aspectRatio {
-            videoWidth = size.height * aspectRatio
-        } else {
-            videoHeight = size.width / aspectRatio
-        }
-        let originX = (size.width - videoWidth) / 2
-        let originY = (size.height - videoHeight) / 2
-        let nx = min(max((point.x - originX) / videoWidth, 0), 1)
-        let ny = min(max((point.y - originY) / videoHeight, 0), 1)
-        return CGPoint(x: nx, y: ny)
+        twoFingerMoved = false
+        twoFingerTapPending = false
+        twoFingerTravel = 0
+        pendingScrollDX = 0
+        pendingScrollDY = 0
     }
 }

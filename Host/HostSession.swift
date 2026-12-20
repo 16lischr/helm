@@ -393,18 +393,20 @@ final class HostSession: @unchecked Sendable {
 
     private static func activityLabel(for event: InputEvent) -> String? {
         switch event {
-        case .click(_, _, let button, let count, _):
+        case .click(let button, let count, _):
             if button == .right { return "Right click" }
             return count > 1 ? "\(count)× click" : "Click"
-        case .mouseDown(_, _, let button, _):
-            return button == .left ? "Drag started" : "Right drag started"
+        case .mouseDown(let button, _):
+            return button == .left ? "Grab started" : "Right grab started"
+        case .mouseUp(let button, _):
+            return button == .left ? "Grab released" : "Right grab released"
         case .scroll:
             return "Scroll"
         case .key(let code, _):
             return "Key \(code)"
         case .text(let text):
             return text.isEmpty ? nil : "Typed \(text.count) character\(text.count == 1 ? "" : "s")"
-        case .mouseMove, .mouseDrag, .mouseUp:
+        case .pointerMove:
             return nil
         }
     }

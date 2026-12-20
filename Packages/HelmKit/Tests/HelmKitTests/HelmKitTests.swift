@@ -324,11 +324,13 @@ struct SecureChannelTests {
             .control(.setQuality(.balanced)),
             .control(.ping(7)),
             .control(.pong(7)),
-            .input(.click(x: 0.25, y: 0.75, button: .right, count: 2, modifiers: [.command])),
+            .input(.pointerMove(dx: 12.5, dy: -4, modifiers: [.option])),
+            .input(.mouseDown(button: .left, modifiers: [])),
+            .input(.mouseUp(button: .left, modifiers: [])),
+            .input(.click(button: .right, count: 2, modifiers: [.command])),
             .input(.key(code: 36, modifiers: [.command, .shift])),
             .input(.text("Hello, Helm ⛵️")),
-            .input(.scroll(x: 0.5, y: 0.5, dx: 0, dy: -24, modifiers: [])),
-            .input(.mouseMove(x: 0.1, y: 0.2, modifiers: [.option])),
+            .input(.scroll(dx: 0, dy: -24, modifiers: [])),
             .ping,
             .pong
         ]

@@ -32,6 +32,12 @@ Native SwiftUI on both ends, ScreenCaptureKit + VideoToolbox H.264 streaming on 
 | **📱 iPhone · live session** | **📱 iPad Pro · live session** |
 | <img src="docs/screenshots/iphone-session.png" width="250" alt="Helm on iPhone streaming the demo Mac desktop with on-screen modifier keys and keyboard bar"> | <img src="docs/screenshots/ipad-session.png" width="560" alt="Helm on iPad Pro in landscape streaming the demo Mac desktop with a full keyboard bar"> |
 
+<p align="center">
+  <img src="docs/screenshots/ipad-hidden.png" width="860" alt="Helm immersive mode on iPad: the remote desktop fills the screen, every control and the status bar are hidden, and a single floating eye button sits in the top-right corner">
+  <br>
+  <sub><b>🙈 Immersive mode</b> — hide every control and the status bar with one button. The floating eye restores them.</sub>
+</p>
+
 <p align="center"><sub>Simulator screenshots. The remote desktop shown is Helm's own <code>-demo</code> feed — the pairing, encryption, H.264 encoding/decoding and input protocol are the real pipeline.</sub></p>
 
 ---
@@ -45,7 +51,7 @@ Native SwiftUI on both ends, ScreenCaptureKit + VideoToolbox H.264 streaming on 
 - ⛵️ **No subscription, no account, no cloud.** MIT licensed from the first commit. Nothing phones home.
 - 🧱 **Native on both sides.** SwiftUI on iPhone, iPad and Mac; `ScreenCaptureKit` + `VideoToolbox` on the Mac; `AVSampleBufferDisplayLayer` on the client.
 - 🔐 **Encrypted at the app layer.** Ephemeral X25519, HKDF-SHA256 and ChaCha20-Poly1305 — no TLS certificate ceremony, no plaintext VNC.
-- 📱 **Made for touch, not ported to it.** Tap to click, hold for right-click, drag to select, two-finger scroll, latchable ⌘⌃⌥⇧ keys and a dedicated keys sheet.
+- 📱 **Trackpad-style touch, not “finger covers the screen”.** Drag to move the Mac pointer relatively, tap to click where the pointer already is, hold to grab, two-finger tap to right-click, two-finger drag to scroll. Sticky ⌘⌃⌥⇧ keys and a dedicated keys sheet complete the set — and one button hides every control when you just want to watch the stream.
 - 🌍 **Works where you are.** Directly on your LAN, or through a private overlay network such as Tailscale — your pick, never a third-party relay.
 
 ---
@@ -66,13 +72,16 @@ Native SwiftUI on both ends, ScreenCaptureKit + VideoToolbox H.264 streaming on 
 - **Bounded outbound queue** drops stale delta frames instead of building latency when the network falls behind.
 - **Live stats** — fps and Mbps are reported once per second and shown in the session header.
 
-### 🖱️ Control that feels native
-- **Tap** → left click at that spot, **double/triple tap** → double/triple click.
-- **Touch and hold** (~0.4 s) → right click, with haptic feedback.
-- **One-finger drag** → left-button drag for selecting text, dragging windows and sliders.
-- **Two-finger drag** → smooth scroll with fractional deltas accumulated on the Mac.
-- **Sticky modifiers** — tap ⌃ ⌥ ⇧ ⌘ in the bottom bar to latch one or more, then click or press a key. Modifiers auto-release after the next input.
+### 🖱️ Trackpad-style control
+- **Your finger never warps the pointer.** Touching the screen does not jump the Mac cursor under your fingertip, so you can see the whole desktop while you work.
+- **One-finger drag** → moves the pointer relative to its current position (`1.8×` touch-delta scaling on the host, clamped to the captured display).
+- **Tap** → left click at the pointer’s current location. **Double/triple tap** → double/triple click.
+- **Hold still (~0.4 s), then drag** → presses and holds the left button, so dragging continues relative to the pointer. Perfect for selecting text, moving windows and sliders. Release to drop.
+- **Two-finger tap** → right click at the pointer’s current location (also available in the session ••• menu).
+- **Two-finger drag** → smooth vertical/horizontal scroll with fractional deltas accumulated on the Mac.
+- **Sticky modifiers** — tap ⌃ ⌥ ⇧ ⌘ in the bottom bar to latch one or more, then click or press a key. Modifiers apply to the next click/key and auto-release.
 - **Keys sheet** — send literal Unicode text, Esc, Tab, Return, Delete, Forward Delete, arrows, Home/End, plus shortcuts like ⌘C, ⌘V, ⌘X, ⌘Z, ⇧⌘Z, ⌘A, ⌘S, ⌘W, ⌘Tab, ⌘Space and ⌘Q.
+- **Hide the interface** — the **eye-slash button** in the session header hides the top bar, bottom key bar, gradients, hint and status bar. A small floating **eye** button in the top-right corner brings everything back. The stream fills the screen in between.
 - Input is queued in order and encrypted with the same channel as video.
 
 ### 🔐 Pairing and security
@@ -99,8 +108,9 @@ Native SwiftUI on both ends, ScreenCaptureKit + VideoToolbox H.264 streaming on 
 - Deep-ocean visual language with original ship's-wheel mark and app icon drawn in SwiftUI / CoreGraphics.
 - **Saved Macs** with last-connected time, tap-to-connect cards, and context-menu copy-address / forget.
 - **Pairing sheet** with camera QR scanning, clipboard-link detection, manual entry, live code formatting and pinned-identity notice.
-- **Full-screen session** with letterboxed-video-aware touch mapping, persistent top controls, quality menu, disconnect, reconnection and “Pair again” recovery.
+- **Full-screen session** with relative trackpad gestures, persistent top controls, quality menu, disconnect, reconnection and “Pair again” recovery.
 - **Thoughtful errors:** “Nothing answered at 192.168.1.13:4356…”, wrong code, paused pairing, unpinned-identity mismatch, revoked device, timeout.
+- **Immersive mode:** one tap on **Hide interface** removes every overlay and the status bar; the unobtrusive eye button restores them.
 - **iPad:** runs full-screen in every orientation; in landscape the stream fills the stage with the key bar beneath it.
 
 ### 🧪 Built for development
@@ -120,7 +130,7 @@ Native SwiftUI on both ends, ScreenCaptureKit + VideoToolbox H.264 streaming on 
 │  VideoToolbox decode         │   ChaCha20-Poly1305     │  VideoToolbox H.264 encode     │
 │                              │                         │                                │
 │  TouchCanvasView             │                         │  InputInjector (CGEvent)       │
-│  gestures → InputEvent ──────┼──── input events ──────▶│  clicks · drags · keys · text  │
+│  trackpad gestures → event ──┼──── input events ──────▶│  relative move · buttons · keys│
 │                              │                         │                                │
 │  HelmKit handshake ──────────┼── X25519 · HKDF · HMAC ─┼─ HelmKit handshake             │
 │  QR scan / manual code       │   Ed25519 on reconnect  │  QR + 12-digit code            │
@@ -206,13 +216,16 @@ The first connection prompts for **Local Network** access on iOS — allow it so
 
 | Gesture | What happens on the Mac |
 | --- | --- |
-| 👆 **Tap** | Left click at that point |
-| 👆👆 **Double / triple tap** | Double / triple click |
-| ✊ **Hold (~0.4 s)** | Right click, with a medium haptic |
-| ↔️ **One-finger drag** | Left-button drag — select text, move windows, draw |
+| ↔️ **One-finger drag** | Moves the pointer relative to where it is — it never jumps to your finger |
+| 👆 **Tap** | Left click at the pointer’s current location and clears any latched modifier |
+| 👆👆 **Double / triple tap** | Double / triple click at the pointer |
+| ✊ **Hold (~0.4 s), then drag** | Holds the left button (grab) and drags — select text, move windows, draw; release to drop |
+| ✌️ **Two-finger tap** | Right click at the pointer |
 | ✌️ **Two-finger drag** | Scroll vertically and horizontally |
 | ⌨️ **Key bar** | Latch ⌃ ⌥ ⇧ ⌘, then tap the screen or a key; tap **⌨︎** to open the keys sheet |
 | 🔤 **Keys sheet** | Type Unicode text, special keys and common shortcuts |
+| 🙈 **Eye-slash button** | Hides the top bar, key bar, hint and status bar for a pure stream |
+| 👁️ **Floating eye button** | Appears top-right while the interface is hidden; tap to bring the controls back |
 
 ### 🖥️ Host controls
 
@@ -260,6 +273,7 @@ Client launch arguments:
 | `-autoPair "helm://pair?..."` | Pair and jump straight into a session at launch |
 | `-autoConnect "Christian"` | Connect to an already-saved Mac whose name matches |
 | `-landscape` | Ask iPad to rotate to landscape (used for screenshots) |
+| `-hideInterface` | Start a session with the interface hidden (used to verify immersive mode) |
 
 Example — host on the left, simulator on the right:
 
@@ -285,7 +299,7 @@ xcrun simctl io booted screenshot docs/screenshots/iphone-session.png
 
 - ✅ Tested end-to-end on this machine: real Mac host process ↔ iPhone 18 Pro simulator ↔ iPad Pro 13-inch simulator, pairing, encrypted trusted reconnect, 1440×900 H.264 encode/decode, live stats, quality messages, demo-feed input events, screenshots.
 - ✅ Automated tests cover protocol edge cases including a real TCP loopback round trip.
-- ⚠️ Not exercised on this machine: ScreenCaptureKit capture of the live display and `CGEvent` injection into other apps, because Screen Recording and Accessibility were not granted to the test build; and the physical camera QR scanner / on-device install, which need real hardware. The code paths are implemented and compile — grant the permissions and try them on your Mac.
+- ⚠️ Not exercised by automated tests: real touch gestures on physical hardware and two-device multi-touch feel (the simulator has no scripted touch input in this repo), the live ScreenCaptureKit capture and `CGEvent` injection into other apps (Screen Recording/Accessibility were not granted to the test build), and the physical camera QR scanner. The code paths are implemented and compile; the hidden-interface mode was verified in the simulator via `-hideInterface`.
 
 ---
 
@@ -322,7 +336,7 @@ helm/
 │   └── Assets.xcassets/               iOS app icon
 ├── Shared/                    🎨 HelmTheme, brand mark, backdrop, glass controls
 ├── docs/
-│   ├── PROTOCOL.md            wire protocol v1 (handshake, crypto, messages)
+│   ├── PROTOCOL.md            wire protocol v2 (handshake, crypto, trackpad input, messages)
 │   ├── icon.png               app icon used in this README
 │   └── screenshots/           README images
 ├── scripts/
@@ -358,7 +372,7 @@ helm/
 
 | | |
 | --- | --- |
-| ✅ **Working in v0.1.0** | Pairing (QR/link/manual), encrypted trusted reconnect, H.264 demo-feed streaming, iPhone/iPad session UI, gestures, sticky modifiers, keys sheet, quality switching, saved Macs, revocation, host pairing desk + menu bar item, demo mode, 12 automated tests |
+| ✅ **Working in v0.1.0** | Pairing (QR/link/manual), encrypted trusted reconnect, H.264 demo-feed streaming, iPhone/iPad session UI, relative trackpad gestures, hide-interface mode, sticky modifiers, keys sheet, quality switching, saved Macs, revocation, host pairing desk + menu bar item, demo mode, 12 automated tests |
 | 🧪 **Implemented, needs real-machine verification** | ScreenCaptureKit live display capture, Accessibility/CGEvent injection, physical camera QR scanning, on-device signed builds, Tailscale address path |
 | 🚧 **Not yet** | Audio streaming, clipboard sync, file transfer, multi-display picker, NAT traversal/relay, TestFlight/App Store distribution, Apple Watch/visionOS clients, Windows/Linux hosts |
 | 🗺️ **Next up** | Live-display soak testing with permissions granted, adaptive bitrate based on client stats, pinch-to-zoom/pan for large desktops, clipboard text sync, reconnect on network change, local-network wake/awake assertions, notarized host DMG |

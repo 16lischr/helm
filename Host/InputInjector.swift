@@ -2,17 +2,32 @@ import CoreGraphics
 import Foundation
 import HelmKit
 
-/// Translates normalized Helm input events into macOS Quartz events.
+/// Turns trackpad-style Helm input events into macOS Quartz events.
+///
+/// The client never sends absolute pointer coordinates. `pointerMove` deltas
+/// are applied relative to the Mac's current cursor position, so the pointer
+/// stays wherever it already was under the user's last known position and
+/// only moves when they drag.
 final class InputInjector: @unchecked Sendable {
     private let region: CGRect
     private let source = CGEventSource(stateID: .hidSystemState)
     private let lock = NSLock()
+    private var cursor: CGPoint
+    private var heldButton: PointerButton?
     private var scrollRemainderX: Double = 0
     private var scrollRemainderY: Double = 0
+
+    /// How far the Mac cursor travels per point of finger travel on the device.
+    private let pointerScale: CGFloat = 1.8
+    /// Scroll speed multiplier; also smooths Retina pixel scrolling.
+    private let scrollScale: Double = 1.8
 
     /// `region` is the display's bounds in global Quartz coordinates (points, top-left origin).
     init(region: CGRect) {
         self.region = region
+        let current = CGEvent(source: nil)?.location ?? CGPoint(x: region.midX, y: region.midY)
+        // If the cursor is on another display, start centred on the display Helm captures.
+        self.cursor = region.contains(current) ? current : CGPoint(x: region.midX, y: region.midY)
     }
 
     convenience init(displayID: CGDirectDisplayID) {
@@ -23,30 +38,73 @@ final class InputInjector: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         switch event {
-        case .mouseMove(let x, let y, let modifiers):
-            postMouse(.mouseMoved, at: point(x, y), button: .left, flags: flags(modifiers))
-        case .mouseDown(let x, let y, let button, let modifiers):
-            let location = point(x, y)
-            postMouse(.mouseMoved, at: location, button: .left, flags: [])
-            postMouse(button == .left ? .leftMouseDown : .rightMouseDown, at: location, button: button, flags: flags(modifiers))
-        case .mouseDrag(let x, let y, let button, let modifiers):
-            postMouse(button == .left ? .leftMouseDragged : .rightMouseDragged, at: point(x, y), button: button, flags: flags(modifiers))
-        case .mouseUp(let x, let y, let button, let modifiers):
-            postMouse(button == .left ? .leftMouseUp : .rightMouseUp, at: point(x, y), button: button, flags: flags(modifiers))
-        case .click(let x, let y, let button, let count, let modifiers):
-            let location = point(x, y)
+        case .pointerMove(let dx, let dy, let modifiers):
+            // When no button is held, start from where the Mac's pointer really
+            // is (it may have been moved locally or warped by an app).
+            if heldButton == nil {
+                syncCursorFromSystem()
+            }
+            cursor = clamped(CGPoint(
+                x: cursor.x + CGFloat(dx) * pointerScale,
+                y: cursor.y + CGFloat(dy) * pointerScale
+            ))
+            let type: CGEventType
+            let button: PointerButton
+            if let heldButton {
+                type = heldButton == .left ? .leftMouseDragged : .rightMouseDragged
+                button = heldButton
+            } else {
+                type = .mouseMoved
+                button = .left
+            }
+            postMouse(type, at: cursor, button: button, flags: flags(modifiers))
+
+        case .mouseDown(let button, let modifiers):
+            syncCursorFromSystem()
+            heldButton = button
+            postMouse(
+                button == .left ? .leftMouseDown : .rightMouseDown,
+                at: cursor,
+                button: button,
+                flags: flags(modifiers)
+            )
+
+        case .mouseUp(let button, let modifiers):
+            postMouse(
+                button == .left ? .leftMouseUp : .rightMouseUp,
+                at: cursor,
+                button: button,
+                flags: flags(modifiers)
+            )
+            if heldButton == button {
+                heldButton = nil
+            }
+
+        case .click(let button, let count, let modifiers):
+            syncCursorFromSystem()
             let eventFlags = flags(modifiers)
-            postMouse(.mouseMoved, at: location, button: .left, flags: [])
-            let down: CGEventType = button == .left ? .leftMouseDown : .rightMouseDown
-            let up: CGEventType = button == .left ? .leftMouseUp : .rightMouseUp
-            postMouse(down, at: location, button: button, flags: eventFlags, clickCount: count)
+            // Make sure the pointer is on the captured display and at the tracked position.
+            postMouse(.mouseMoved, at: cursor, button: .left, flags: [])
+            postMouse(
+                button == .left ? .leftMouseDown : .rightMouseDown,
+                at: cursor,
+                button: button,
+                flags: eventFlags,
+                clickCount: count
+            )
             usleep(12_000)
-            postMouse(up, at: location, button: button, flags: eventFlags, clickCount: count)
-        case .scroll(let x, let y, let dx, let dy, let modifiers):
-            let location = point(x, y)
-            postMouse(.mouseMoved, at: location, button: .left, flags: [])
-            scrollRemainderX += dx
-            scrollRemainderY += dy
+            postMouse(
+                button == .left ? .leftMouseUp : .rightMouseUp,
+                at: cursor,
+                button: button,
+                flags: eventFlags,
+                clickCount: count
+            )
+
+        case .scroll(let dx, let dy, let modifiers):
+            syncCursorFromSystem()
+            scrollRemainderX += dx * scrollScale
+            scrollRemainderY += dy * scrollScale
             let stepX = Int32(clamping: Int(scrollRemainderX.rounded(.towardZero)))
             let stepY = Int32(clamping: Int(scrollRemainderY.rounded(.towardZero)))
             scrollRemainderX -= Double(stepX)
@@ -60,11 +118,14 @@ final class InputInjector: @unchecked Sendable {
                 wheel2: stepX,
                 wheel3: 0
             ) {
+                scroll.location = cursor
                 scroll.flags = flags(modifiers)
                 scroll.post(tap: .cghidEventTap)
             }
+
         case .key(let code, let modifiers):
             postKey(code: code, flags: flags(modifiers))
+
         case .text(let text):
             postText(text)
         }
@@ -72,12 +133,16 @@ final class InputInjector: @unchecked Sendable {
 
     // MARK: - Coordinates and flags
 
-    private func point(_ x: Double, _ y: Double) -> CGPoint {
-        let nx = min(max(x, 0), 1)
-        let ny = min(max(y, 0), 1)
-        return CGPoint(
-            x: region.minX + nx * region.width,
-            y: region.minY + ny * region.height
+    private func syncCursorFromSystem() {
+        if let location = CGEvent(source: nil)?.location, region.contains(location) {
+            cursor = location
+        }
+    }
+
+    private func clamped(_ point: CGPoint) -> CGPoint {
+        CGPoint(
+            x: min(max(point.x, region.minX), region.maxX - 1),
+            y: min(max(point.y, region.minY), region.maxY - 1)
         )
     }
 

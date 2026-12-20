@@ -9,14 +9,10 @@ struct SessionView: View {
     @State private var latched: KeyModifiers = []
     @State private var showKeys = false
     @State private var showHint = true
+    @State private var interfaceHidden = ProcessInfo.processInfo.arguments.contains("-hideInterface")
 
     private var isConnected: Bool {
         session.phase == .connected
-    }
-
-    private var aspectRatio: CGFloat {
-        guard let info = session.sessionInfo, info.pixelHeight > 0 else { return 16.0 / 10.0 }
-        return CGFloat(info.pixelWidth) / CGFloat(info.pixelHeight)
     }
 
     var body: some View {
@@ -33,6 +29,7 @@ struct SessionView: View {
             phaseOverlay
         }
         .preferredColorScheme(.dark)
+        .statusBarHidden(interfaceHidden)
         .persistentSystemOverlays(.hidden)
         .task(id: session.phase) {
             guard isConnected else { return }
@@ -56,44 +53,79 @@ struct SessionView: View {
     private var remoteLayer: some View {
         ZStack {
             RemoteCanvasView(
-                aspectRatio: aspectRatio,
-                onClick: { point, button, count in
-                    session.send(.click(x: Double(point.x), y: Double(point.y), button: button, count: count, modifiers: latched))
+                onClick: { button, count in
+                    session.send(.click(button: button, count: count, modifiers: latched))
                     clearLatched()
                 },
-                onMouseDown: { point in
-                    session.send(.mouseDown(x: Double(point.x), y: Double(point.y), button: .left, modifiers: latched))
+                onPointerMove: { dx, dy in
+                    session.send(.pointerMove(dx: Double(dx), dy: Double(dy), modifiers: latched))
+                },
+                onMouseDown: { button in
+                    session.send(.mouseDown(button: button, modifiers: latched))
+                },
+                onMouseUp: { button in
+                    session.send(.mouseUp(button: button, modifiers: latched))
                     clearLatched()
                 },
-                onMouseDrag: { point in
-                    session.send(.mouseDrag(x: Double(point.x), y: Double(point.y), button: .left, modifiers: []))
-                },
-                onMouseUp: { point in
-                    session.send(.mouseUp(x: Double(point.x), y: Double(point.y), button: .left, modifiers: []))
-                },
-                onScroll: { point, dx, dy in
-                    session.send(.scroll(x: Double(point.x), y: Double(point.y), dx: Double(dx), dy: Double(dy), modifiers: latched))
+                onScroll: { dx, dy in
+                    session.send(.scroll(dx: Double(dx), dy: Double(dy), modifiers: latched))
                 }
             )
             .ignoresSafeArea()
 
-            VStack(spacing: 0) {
-                LinearGradient(colors: [.black.opacity(0.64), .black.opacity(0.20), .clear], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 150)
-                    .allowsHitTesting(false)
-                Spacer(minLength: 0)
-                LinearGradient(colors: [.clear, .black.opacity(0.36), .black.opacity(0.76)], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 190)
-                    .allowsHitTesting(false)
-            }
-            .ignoresSafeArea()
+            if interfaceHidden {
+                showControlsButton
+                    .transition(.opacity)
+            } else {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.black.opacity(0.64), .black.opacity(0.20), .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 150)
+                        .allowsHitTesting(false)
+                    Spacer(minLength: 0)
+                    LinearGradient(colors: [.clear, .black.opacity(0.36), .black.opacity(0.76)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 190)
+                        .allowsHitTesting(false)
+                }
+                .ignoresSafeArea()
+                .transition(.opacity)
 
-            VStack(spacing: 0) {
-                topBar
-                Spacer(minLength: 0)
-                bottomArea
+                VStack(spacing: 0) {
+                    topBar
+                    Spacer(minLength: 0)
+                    bottomArea
+                }
+                .transition(.opacity)
             }
         }
+        .animation(.easeInOut(duration: 0.22), value: interfaceHidden)
+    }
+
+    /// Small floating affordance shown while the stream is in immersive mode.
+    private var showControlsButton: some View {
+        VStack {
+            HStack {
+                Spacer()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.22)) {
+                        interfaceHidden = false
+                    }
+                } label: {
+                    Image(systemName: "eye.fill")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.94))
+                        .frame(width: 38, height: 38)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 1))
+                        .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 2)
+                }
+                .buttonStyle(ScaleButtonStyle())
+                .opacity(0.82)
+                .accessibilityLabel("Show controls")
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
     }
 
     private var statusLine: String {
@@ -123,6 +155,7 @@ struct SessionView: View {
                         .font(.system(size: 14.5, weight: .bold, design: .rounded))
                         .foregroundStyle(.white)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
                 Text(statusLine)
                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
@@ -133,6 +166,16 @@ struct SessionView: View {
             .shadow(color: .black.opacity(0.55), radius: 4, x: 0, y: 1)
 
             Spacer(minLength: 4)
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    interfaceHidden = true
+                }
+            } label: {
+                GlassRoundLabel(icon: "eye.slash")
+            }
+            .buttonStyle(ScaleButtonStyle())
+            .accessibilityLabel("Hide interface")
 
             Button {
                 showKeys = true
@@ -151,6 +194,20 @@ struct SessionView: View {
                             Label(quality.title, systemImage: session.quality == quality ? "checkmark.circle.fill" : "circle")
                         }
                     }
+                }
+                Divider()
+                Button {
+                    session.send(.click(button: .right, count: 1, modifiers: latched))
+                    clearLatched()
+                } label: {
+                    Label("Right-click", systemImage: "cursorarrow.click.2")
+                }
+                Button {
+                    withAnimation(.easeInOut(duration: 0.22)) {
+                        interfaceHidden = true
+                    }
+                } label: {
+                    Label("Hide interface", systemImage: "eye.slash")
                 }
                 Divider()
                 Button(role: .destructive) {
@@ -192,15 +249,17 @@ struct SessionView: View {
             }
 
             if showHint && session.notice == nil {
-                Text("Tap to click · Hold for right-click · Drag to select · Two-finger scroll")
+                Text("Drag to move pointer · Tap to click · Hold to grab\nTwo-finger tap: right-click · Two-finger drag: scroll")
                     .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.88))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                    .foregroundStyle(.white.opacity(0.90))
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(2)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.72)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(.white.opacity(0.13), lineWidth: 1))
+                    .padding(.vertical, 9)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.white.opacity(0.13), lineWidth: 1))
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 

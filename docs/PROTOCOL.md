@@ -1,4 +1,4 @@
-# Helm wire protocol v1
+# Helm wire protocol v2
 
 Helm runs a small custom protocol over TCP. This document describes exactly
 what is on the wire so the implementation can be reviewed and reimplemented.
@@ -33,7 +33,7 @@ Client                                              Host
 ```jsonc
 // ClientHello
 {
-  "v": 1,
+  "v": 2,
   "mode": "pair" | "trusted",
   "clientId": "<base64 Ed25519 public key, 32 bytes>",
   "ephemeral": "<base64 X25519 public key, 32 bytes>",
@@ -43,7 +43,7 @@ Client                                              Host
 
 // ServerHello
 {
-  "v": 1,
+  "v": 2,
   "ephemeral": "<base64 X25519 public key, 32 bytes>",
   "nonce": "<base64 random 16 bytes>",
   "hostId": "<base64 Ed25519 public key, 32 bytes>",
@@ -60,7 +60,7 @@ codes seen in the wild:
 | Code | Meaning |
 | --- | --- |
 | `malformed_hello`, `malformed_proof` | Undecodable or wrong-size field |
-| `unsupported_version` | `v` is not `1` |
+| `unsupported_version` | `v` is not `2` |
 | `pairing_closed` | Host is not accepting new pairings |
 | `pairing_rejected` | Client HMAC did not verify |
 | `client_not_paired` | Trusted-mode client key is unknown or was revoked |
@@ -72,7 +72,7 @@ Both sides build the same transcript by concatenating length-prefixed
 (`UInt32` big-endian byte count) fields, then hashing with SHA-256:
 
 ```text
-"helm/handshake/v1"
+"helm/handshake/v2"
 clientId
 clientEphemeral
 clientNonce
@@ -193,20 +193,37 @@ enum ControlMessage {
 }
 
 enum InputEvent {
-  case mouseMove(x, y, modifiers)
-  case mouseDown(x, y, button, modifiers)
-  case mouseDrag(x, y, button, modifiers)
-  case mouseUp(x, y, button, modifiers)
-  case click(x, y, button, count, modifiers)      // button: left | right
-  case scroll(x, y, dx, dy, modifiers)
+  case pointerMove(dx, dy, modifiers)             // relative touch deltas, never absolute x/y
+  case mouseDown(button, modifiers)               // button: left | right, at current pointer
+  case mouseUp(button, modifiers)                 // at current pointer
+  case click(button, count, modifiers)            // at current pointer; count = 1...3
+  case scroll(dx, dy, modifiers)                  // at current pointer
   case key(code, modifiers)                       // macOS virtual key code
   case text(String)                               // Unicode text
 }
 ```
 
-`x`/`y` are normalized to `0...1` across the captured display (or the demo
-canvas). `modifiers` is a `UInt8` bitmask: `1 = ⌘`, `2 = ⌃`, `4 = ⌥`, `8 = ⇧`.
-Scroll deltas are in points; the host accumulates fractional remainders.
+`modifiers` is a `UInt8` bitmask: `1 = ⌘`, `2 = ⌃`, `4 = ⌥`, `8 = ⇧`.
+`pointerMove` and `scroll` deltas are raw touch movements in device points.
+
+Pointer input is **trackpad-style**:
+
+- The client never sends absolute coordinates. `pointerMove` is added to the
+  Mac's current cursor position, so touching the screen never warps the pointer
+  underneath the finger and never hides the content being viewed.
+- While no button is held, `pointerMove` produces `mouseMoved`. After
+  `mouseDown` (for example after a hold-to-grab gesture) it produces
+  `leftMouseDragged` / `rightMouseDragged` until `mouseUp`.
+- `click`, `mouseDown`, `mouseUp` and `scroll` act at the pointer's current
+  location. Before handling them the host re-syncs its tracked cursor with the
+  real system pointer if it is on the captured display.
+- The host scales pointer deltas by `1.8` and scroll deltas by `1.8`, clamps
+  the pointer to the captured display, and accumulates fractional scroll
+  remainders.
+
+Client gesture mapping: one-finger drag moves the pointer, tap clicks, holding
+still for ~0.4 s then dragging holds the left button, two-finger tap
+right-clicks, and two-finger drag scrolls.
 
 ### 3.1 Video frame
 
@@ -222,7 +239,7 @@ bytes 10..    AVCC H.264: repeated [UInt32 BE NAL length][NAL bytes]
 - Every keyframe is prefixed with the SPS and PPS NAL units (length-prefixed
   like any other NAL), so a client can begin decoding at any keyframe.
 - A keyframe is forced on the first frame and at least every two seconds.
-- The host sends video only; audio and clipboard are not part of v1.
+- The host sends video only; audio and clipboard are not part of v2.
 
 Quality presets map to:
 
@@ -241,14 +258,14 @@ and sends a fresh `sessionInfo` before the next keyframe.
 
 - Captures the **main display** with ScreenCaptureKit, aspect-preserving and
   capped to the preset's max width.
-- Input is injected with Quartz `CGEvent`s at the HID event tap. Accessibility
-  permission is required. Without it, the host still streams video and sends a
-  one-time `notice` to the client.
+- Input is injected with Quartz `CGEvent`s at the HID event tap, using the
+  relative-pointer rules above. Accessibility permission is required. Without
+  it, the host still streams video and sends a one-time `notice` to the client.
 - Each paired client gets its own session pipeline (up to four concurrent
   sessions). At most one capture stream per session.
 - Revoking a client removes its key and ends its active sessions.
 
-## 5. Non-goals in v1
+## 5. Non-goals in v2
 
 No audio, file transfer, clipboard sync, multi-display selection, relay/NAT
 traversal, recording, or Windows/Linux host. No claim of professional audit.

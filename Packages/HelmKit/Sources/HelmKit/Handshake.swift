@@ -51,7 +51,7 @@ public struct HostAuthConfiguration: Sendable {
     }
 }
 
-/// The Helm v1 handshake.
+/// The Helm v2 handshake.
 ///
 /// Both sides generate ephemeral X25519 keys. The shared secret is mixed with
 /// every handshake field in a transcript hash, then used with HKDF-SHA256 to
@@ -62,7 +62,7 @@ public struct HostAuthConfiguration: Sendable {
 /// * `trusted`: the client signs the transcript with its Ed25519 identity key
 ///   and the host signs it with its own. Both keys must already be paired.
 public enum HelmHandshake {
-    private static let transcriptLabel = Data("helm/handshake/v1".utf8)
+    private static let transcriptLabel = Data("helm/handshake/v2".utf8)
     private static let pairClientLabel = Data("helm/pair-client/v1".utf8)
     private static let pairHostLabel = Data("helm/pair-host/v1".utf8)
     private static let trustedClientLabel = Data("helm/trusted-client/v1".utf8)
